@@ -232,6 +232,15 @@ adapter and compiler options live in `vite.config.ts` inside the
   returns only session candidates for that date window (with UTC-offset padding);
   ordinary usage responses omit sessions.
 
+- **Rolling average** in Totals is a dashed 14-calendar-day mean over the same
+  elected sources, devices and selected apps, including retained history before
+  the visible window. Initial history uses available days; an unmeasured day
+  makes that window unavailable, while no selected-app use on a measured day
+  counts as zero. Week/month views sample the last selected day and show weekly
+  or monthly equivalents (7 or 365.25/12 days), matching the header's units.
+  The overlay works with per-app and ranked bars, stays out of tooltip totals
+  and app legend selection, and is absent from hourly and timeline views.
+
 - **Saved apps** is a browser-local preset: selected app/site display keys, all devices, daily buckets; date range stays unchanged. Save from the app picker. Existing picked apps initialize the preset; `?saveApps=<JSON string array>` installs a preset and removes itself from the URL. Personal selections belong in preferences, never source code.
 
 - **Components: shadcn-svelte** in `src/lib/components/ui/` - that code is

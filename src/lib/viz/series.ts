@@ -260,3 +260,42 @@ export function combineUsage<T extends Pick<UsageRow, 'device' | 'date' | 'bundl
 	}
 	return [...out, ...webs];
 }
+
+/** Trailing 14 calendar days of already-elected, device-filtered usage.
+ * Missing measurement days stay unavailable; no selected-app use on a measured
+ * day is zero. Coarser points sample their last selected day and use the same
+ * weekly/monthly equivalents as the header average. */
+export function rollingUsageAverage(
+	rows: UsageRow[],
+	labels: string[],
+	bucket: Bucket,
+	end: string,
+	keyOf: (bundleId: string) => string = (b) => b,
+	pickKeys: string[] = []
+): (number | null)[] {
+	const totals = new Map<string, number>();
+	const picked = new Set(pickKeys);
+	let first = end;
+	for (const r of rows) {
+		if (r.date < first) first = r.date;
+		totals.set(
+			r.date,
+			(totals.get(r.date) ?? 0) + (!picked.size || picked.has(keyOf(r.bundleId)) ? r.seconds : 0)
+		);
+	}
+	const scale = { day: 1, week: 7, month: 365.25 / 12 }[bucket];
+	return labels.map((label) => {
+		const [y, m] = label.split('-').map(Number);
+		const bucketEnd =
+			bucket === 'week'
+				? addDays(label, 6)
+				: bucket === 'month'
+					? new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)
+					: label;
+		const last = bucketEnd < end ? bucketEnd : end;
+		const from = addDays(last, -13);
+		const days = dateRange(from < first ? first : from, last);
+		if (!days.length || days.some((d) => !totals.has(d))) return null;
+		return (days.reduce((sum, d) => sum + totals.get(d)!, 0) / days.length) * scale;
+	});
+}

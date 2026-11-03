@@ -56,6 +56,7 @@
 		SOURCE_LABELS,
 		combineUsage,
 		bucketize,
+		rollingUsageAverage,
 		type Bucket
 	} from '$lib/viz/series';
 	import { appName, formatAverage, formatDuration } from '$lib/viz/format';
@@ -577,6 +578,11 @@
 				? { dates: timeline?.dates ?? [], series: [] }
 				: bucketize(stacked, bucket)
 	);
+	const rollingAverage = $derived(
+		view === 'totals'
+			? rollingUsageAverage(sourceRows, bucketed.dates, bucket, dateEnd, appName, picked)
+			: []
+	);
 	// Overall daily average across EVERYTHING currently filtered (apps picked,
 	// devices, date range), over the days the range spans.
 	const totalSeconds = $derived(
@@ -1094,6 +1100,7 @@
 			{:else}
 				<StackedChart
 					data={bucketed}
+					average={rollingAverage}
 					kind="stacked-bar"
 					{bucket}
 					{rawFor}

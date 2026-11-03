@@ -42,6 +42,8 @@
 
 	interface Props {
 		data: StackedSeries;
+		/** Per-bucket equivalent of the filtered trailing daily mean, in seconds. */
+		average?: (number | null)[];
 		kind: 'stacked-bar' | 'line';
 		/** Time bucket the data arrived in - drives the x axis and tooltip titles. */
 		bucket?: Bucket;
@@ -59,6 +61,7 @@
 	}
 	const {
 		data,
+		average = [],
 		kind,
 		bucket = 'day',
 		labelFor = (k) => k,
@@ -71,6 +74,14 @@
 		timeZone = 'UTC'
 	}: Props = $props();
 
+	const showAverage = $derived(
+		!hourly && !timeline && average.length === data.dates.length && average.some((v) => v !== null)
+	);
+	const averageLabel = $derived(
+		bucket === 'day'
+			? '14-day average'
+			: `14-day average (${bucket === 'week' ? 'weekly' : 'monthly'} equivalent)`
+	);
 	let canvas: HTMLCanvasElement;
 	let chart: Chart | null = null;
 	let markerLabels = $state<
@@ -329,8 +340,8 @@
 							beforeBody: markerTooltip,
 							label: (item: { dataset: { label?: string }; parsed: { y: number | null } }) =>
 								`${item.dataset.label}: ${formatDuration((item.parsed.y ?? 0) * 3600)}`,
-							footer: (items: { parsed: { y: number | null } }[]) =>
-								`Total: ${formatDuration(items.reduce((sum, item) => sum + (item.parsed.y ?? 0), 0) * 3600)}`
+							footer: (items: { dataset: { stack?: string }; parsed: { y: number | null } }[]) =>
+								`Total: ${formatDuration(items.filter((item) => item.dataset.stack !== 'average').reduce((sum, item) => sum + (item.parsed.y ?? 0), 0) * 3600)}`
 						}
 					}
 				}
@@ -619,11 +630,66 @@
 		// Each series wears its app's brand color; unknown apps hash to a stable
 		// token-palette slot so color follows the entity, never its rank.
 		const color = (key: string): string => appColor(key) ?? theme.series[paletteIndex(key)];
-		const config = timeline
+		const config: any = timeline
 			? timelineConfig(theme, color)
 			: kind === 'stacked-bar' && data.series.length > MANY_SERIES
 				? rankedConfig(theme, color)
 				: perAppConfig(theme, color);
+		if (showAverage) {
+			const averageIndex = config.data.datasets.length;
+			config.data.datasets.push({
+				type: 'line',
+				label: averageLabel,
+				stack: 'average',
+				data: average.map((v) => (v === null ? null : v / 3600)),
+				borderColor: theme.ink,
+				backgroundColor: theme.ink,
+				borderWidth: 2,
+				borderDash: [5, 3],
+				pointRadius: 0,
+				pointHoverRadius: 3,
+				pointStyle: 'line',
+				fill: false,
+				spanGaps: false,
+				order: -1
+			});
+			const tooltip = config.options.plugins.tooltip;
+			const original = tooltip.callbacks;
+			config.options.plugins.tooltip = {
+				...tooltip,
+				filter: (item: any) =>
+					item.datasetIndex === averageIndex ? item.raw !== null : (tooltip.filter?.(item) ?? true),
+				callbacks: {
+					...original,
+					label: (item: any) =>
+						item.datasetIndex === averageIndex
+							? `${averageLabel}: ${formatDuration(item.parsed.y * 3600)}`
+							: original.label(item),
+					...(original.labelColor
+						? {
+								labelColor: (item: any) =>
+									item.datasetIndex === averageIndex
+										? { backgroundColor: theme.ink, borderColor: theme.ink }
+										: original.labelColor(item)
+							}
+						: {}),
+					...(original.labelPointStyle
+						? {
+								labelPointStyle: (item: any) =>
+									item.datasetIndex === averageIndex
+										? { pointStyle: 'line', rotation: 0 }
+										: original.labelPointStyle(item)
+							}
+						: {})
+				}
+			};
+			const labels = config.options.plugins.legend.labels ?? {};
+			config.options.plugins.legend.labels = {
+				...labels,
+				filter: (item: any) =>
+					item.datasetIndex !== averageIndex && (!labels.filter || labels.filter(item, config.data))
+			};
+		}
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		chart = new Chart(canvas, {
 			...config,
@@ -635,6 +701,7 @@
 	onMount(() => () => chart?.destroy());
 	$effect(() => {
 		void data;
+		void average;
 		void kind;
 		void markers;
 		void bucket;
@@ -644,6 +711,10 @@
 	});
 </script>
 
+{#if showAverage}<p class="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+		<span class="w-6 border-t-2 border-dashed border-foreground" aria-hidden="true"
+		></span>{averageLabel}
+	</p>{/if}
 <div class="overflow-x-auto">
 	<div
 		class="relative h-[320px] w-full sm:h-[420px]"
