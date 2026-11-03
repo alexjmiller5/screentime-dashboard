@@ -353,6 +353,7 @@
 	 * an absolute [base, top] span with per-element color/label/icon. Every app
 	 * keeps its own segment, but dataset count = deepest day, not app count. */
 	function rankedConfig(theme: ChartTheme, color: (key: string) => string) {
+		const tooltipLimit = () => (canvas.clientHeight < 400 ? 10 : 15);
 		const n = data.dates.length;
 		const perDay: { key: string; v: number }[][] = Array.from({ length: n }, () => []);
 		for (const s of data.series) {
@@ -411,10 +412,10 @@
 					legend: { display: false },
 					tooltip: {
 						...tooltipBase(theme),
-						// Ranks are already sorted: the first 15 datasets ARE the day's
-						// top 15 apps; the footer accounts for the rest.
+						// Keep short-chart tooltips within the canvas, including the average
+						// and footer. Ranks are sorted; the remainder stays in the total.
 						filter: (item: { datasetIndex: number; dataIndex: number }) =>
-							item.datasetIndex < 15 && keyAt(item) !== null,
+							item.datasetIndex < tooltipLimit() && keyAt(item) !== null,
 						callbacks: {
 							title: tooltipTitle,
 							beforeBody: markerTooltip,
@@ -427,7 +428,7 @@
 								if (i === undefined) return '';
 								const day = perDay[i];
 								const total = day.reduce((a, s) => a + s.v, 0);
-								const rest = day.length - 15;
+								const rest = day.length - tooltipLimit();
 								const totalLine = `Total: ${formatDuration(total * 3600)}`;
 								return rest > 0 ? `+ ${rest} more\n${totalLine}` : totalLine;
 							},
@@ -646,7 +647,7 @@
 				backgroundColor: theme.ink,
 				borderWidth: 2,
 				borderDash: [5, 3],
-				pointRadius: 0,
+				pointRadius: average.filter((v) => v !== null).length === 1 ? 3 : 0,
 				pointHoverRadius: 3,
 				pointStyle: 'line',
 				fill: false,

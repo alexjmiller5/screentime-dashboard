@@ -239,7 +239,9 @@ adapter and compiler options live in `vite.config.ts` inside the
   counts as zero. Week/month views sample the last selected day and show weekly
   or monthly equivalents (7 or 365.25/12 days), matching the header's units.
   The overlay works with per-app and ranked bars, stays out of tooltip totals
-  and app legend selection, and is absent from hourly and timeline views.
+  and app legend selection, and is absent from hourly and timeline views. A lone measured average point
+  stays visible. Ranked tooltips show 10 app rows on short charts and 15 on
+  taller charts, with the remainder count and full total preserved.
 
 - **Saved apps** is a browser-local preset: selected app/site display keys, all devices, daily buckets; date range stays unchanged. Save from the app picker. Existing picked apps initialize the preset; `?saveApps=<JSON string array>` installs a preset and removes itself from the URL. Personal selections belong in preferences, never source code.
 
