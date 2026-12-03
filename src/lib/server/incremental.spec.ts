@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import initSqlJs, { type Database, type SqlValue } from 'sql.js';
-import { beforeEach, afterEach, expect, it } from 'vitest';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { GET, POST } from '../../routes/api/imports/+server';
 import { POST as finishIngest } from '../../routes/api/ingest/+server';
 import { readImportedScan } from './incremental';
@@ -12,8 +12,12 @@ let sqlite: Database;
 let db: D1Database;
 let transferredRows = 0;
 let rankedResultLimit = Infinity;
+let rankedOverloads = 0;
+let rankedAttempts = 0;
 beforeEach(async () => {
 	rankedResultLimit = Infinity;
+	rankedOverloads = 0;
+	rankedAttempts = 0;
 	const SQL = await initSqlJs();
 	sqlite = new SQL.Database();
 	sqlite.run('PRAGMA foreign_keys = ON');
@@ -35,6 +39,15 @@ beforeEach(async () => {
 		execute: () => execute(sql, params)
 	});
 	function execute(sql: string, params: SqlValue[]) {
+		if (sql.includes('ranked_events')) {
+			rankedAttempts++;
+			if (rankedOverloads > 0) {
+				rankedOverloads--;
+				throw new Error(
+					'D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.'
+				);
+			}
+		}
 		const stmt = sqlite.prepare(sql);
 		try {
 			stmt.bind(params);
@@ -224,6 +237,37 @@ it('finalizes a refresh when historical ranking must fit in smaller D1 reads', a
 	const { sessions } = JSON.parse((await readDerived(db, 'sessions'))!);
 	expect(sessions).toHaveLength(2);
 });
+
+it.each([1, 3])(
+	'bounds retries when history reads encounter %i D1 overloads',
+	async (overloads) => {
+		await upload();
+		rankedOverloads = overloads;
+		vi.useFakeTimers();
+		try {
+			const result = readDerived(db, 'summary').then(
+				(body) => ({ body }),
+				(error: unknown) => ({ error })
+			);
+			await vi.advanceTimersByTimeAsync(9_999);
+			expect(rankedAttempts).toBe(1);
+			await vi.runAllTimersAsync();
+			if (overloads === 1) {
+				expect(await result).toMatchObject({ body: expect.any(String) });
+				expect(rankedAttempts).toBe(2);
+			} else {
+				expect(await result).toMatchObject({
+					error: expect.objectContaining({
+						message: expect.stringContaining('D1 DB is overloaded')
+					})
+				});
+				expect(rankedAttempts).toBe(3);
+			}
+		} finally {
+			vi.useRealTimers();
+		}
+	}
+);
 
 it('can commit a successfully parsed empty file without dropping another file', async () => {
 	await upload();

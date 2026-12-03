@@ -334,19 +334,25 @@ async function* readHistoryWindows(
 	start: number,
 	end: number
 ): AsyncGenerator<Awaited<ReturnType<typeof readHistoryWindow>>> {
-	try {
-		yield await readHistoryWindow(db, start, end);
-	} catch (error) {
-		if (
-			!(error instanceof Error) ||
-			!error.message.includes('SQLITE_NOMEM') ||
-			end - start <= 86_400
-		)
-			throw error;
-		const middle = start + Math.floor((end - start) / 2);
-		yield* readHistoryWindows(db, start, middle);
-		yield* readHistoryWindows(db, middle, end);
+	for (let retries = 0; ; retries++) {
+		try {
+			yield await readHistoryWindow(db, start, end);
+			return;
+		} catch (error) {
+			if (!(error instanceof Error)) throw error;
+			if (error.message.includes('D1 DB is overloaded') && retries < 2) {
+				// Give the rolling D1 resource window time to clear before retrying this read.
+				const delay = 10_000 * 2 ** retries + Math.floor(Math.random() * 500);
+				await new Promise((resolve) => setTimeout(resolve, delay));
+				continue;
+			}
+			if (!error.message.includes('SQLITE_NOMEM') || end - start <= 86_400) throw error;
+			break;
+		}
 	}
+	const middle = start + Math.floor((end - start) / 2);
+	yield* readHistoryWindows(db, start, middle);
+	yield* readHistoryWindows(db, middle, end);
 }
 
 export async function readImportedScan(db: D1Database): Promise<ImportResult> {

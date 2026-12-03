@@ -37,7 +37,8 @@ snapshots. Private site - Alex only, via Cloudflare Access.
   version), rebuilding and storing both only on a miss. The ingest's `final`
   marker warms it so the first visit after a sync is instant. D1 ranks current
   contributions in indexed time windows and splits a window on SQLite memory
-  pressure. Finalization checks the source version before writing the derived
+  pressure. Overloaded reads back off and retry the affected time window.
+  Finalization checks the source version before writing the derived
   documents. The CLI allows
   that one POST ten minutes. The usage route still layers the per-colo Cache
   API on top, keyed by data version. Inactive staged uploads expire after
