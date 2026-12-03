@@ -35,7 +35,10 @@ snapshots. Private site - Alex only, via Cloudflare Access.
   load: `readDerived` serves the `/api/usage` summary and sessions documents
   from the `derived` table (BLOB chunks under D1's 2 MB cap, keyed by data
   version), rebuilding and storing both only on a miss. The ingest's `final`
-  marker warms it so the first visit after a sync is instant; the CLI allows
+  marker warms it so the first visit after a sync is instant. D1 ranks current
+  contributions in indexed time windows and splits a window on SQLite memory
+  pressure. Finalization checks the source version before writing the derived
+  documents. The CLI allows
   that one POST ten minutes. The usage route still layers the per-colo Cache
   API on top, keyed by data version. Inactive staged uploads expire after
   seven days. Aggregate-only rows

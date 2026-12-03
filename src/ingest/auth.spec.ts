@@ -4,6 +4,45 @@ import { credential, dashboardUrl, login, logout } from './auth';
 afterEach(() => vi.unstubAllGlobals());
 
 describe('ingest device enrollment', () => {
+	it('bounds a stalled native read and reuses it until the operating system finishes', async () => {
+		vi.useFakeTimers();
+		const token = `st_${'c'.repeat(64)}`;
+		let release!: (value: string) => void;
+		const get = vi
+			.fn()
+			.mockImplementationOnce(
+				() =>
+					new Promise<string>((resolve) => {
+						release = resolve;
+					})
+			)
+			.mockResolvedValue(token);
+		vi.stubGlobal('Bun', { secrets: { get } });
+		const env = { SCREENTIME_DASHBOARD_URL: 'https://stalled.example' };
+		let failure: unknown;
+		const first = credential(env).catch((error) => {
+			failure = error;
+		});
+		try {
+			await vi.advanceTimersByTimeAsync(14_999);
+			expect(failure).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(failure).toMatchObject({
+				message: expect.stringContaining('Native credential read timed out')
+			});
+			await first;
+			const retry = credential(env);
+			expect(get).toHaveBeenCalledTimes(1);
+			release(token);
+			expect(await retry).toEqual({ token });
+			expect(await credential(env)).toEqual({ token });
+			expect(get).toHaveBeenCalledTimes(2);
+		} finally {
+			release(token);
+			await first;
+			vi.useRealTimers();
+		}
+	});
 	it('requires HTTPS outside loopback and reads native auth without a credential supplier', async () => {
 		const token = `st_${'a'.repeat(64)}`;
 		const get = vi.fn().mockResolvedValue(token);

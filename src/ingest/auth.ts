@@ -4,6 +4,8 @@ import type { Credential } from './client';
 import type { FetchFn } from '../lib/import/incremental';
 
 const SERVICE = 'screentime-ingest';
+const NATIVE_READ_TIMEOUT_MS = 15_000;
+const pendingNativeReads = new Map<string, Promise<string | null>>();
 const validToken = (token: unknown): token is string =>
 	typeof token === 'string' && /^st_[a-f0-9]{64}$/.test(token);
 const key = (url: string) => ({ service: SERVICE, name: dashboardUrl(url) });
@@ -19,6 +21,28 @@ export function dashboardUrl(value: string): string {
 	if (url.pathname !== '/' || url.search || url.hash)
 		throw new Error('Use the dashboard origin without a path, query or fragment');
 	return url.origin;
+}
+
+async function readNativeCredential(url: string): Promise<string | null> {
+	let read = pendingNativeReads.get(url);
+	if (!read) {
+		// Keychain can keep waiting after a caller times out. Reuse that read until it settles.
+		read = Bun.secrets.get(key(url)).finally(() => pendingNativeReads.delete(url));
+		pendingNativeReads.set(url, read);
+	}
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const deadline = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() =>
+					reject(new Error('Native credential read timed out. Check the Keychain on this Mac.')),
+				NATIVE_READ_TIMEOUT_MS
+			);
+		});
+		return await Promise.race([read, deadline]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 export async function credential(env: NodeJS.ProcessEnv = process.env): Promise<Credential> {
@@ -39,7 +63,7 @@ export async function credential(env: NodeJS.ProcessEnv = process.env): Promise<
 		if ((await proc.exited) !== 0) throw new Error('credential command failed');
 		result = JSON.parse(out);
 	} else {
-		const token = await Bun.secrets.get(key(url));
+		const token = await readNativeCredential(url);
 		if (!token) throw new Error('Not signed in. Run screentime-ingest login.');
 		result = { token };
 	}

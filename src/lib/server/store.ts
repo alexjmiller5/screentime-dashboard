@@ -207,6 +207,10 @@ export async function readDerived(
 	if (stored.results.length) return stored.results.map((r) => r.body).join('');
 	const data = await readUsageCache(db);
 	if (!data) return null;
+	// A cache miss reads several history windows. Only publish a consistent version.
+	const latest = await readMeta(db);
+	if ((latest.data_updated_at ?? latest.imported_at) !== version)
+		throw new Error('Import history changed during derivation. Retry against the new version.');
 	const docs: Record<DerivedName, string> = {
 		summary: JSON.stringify({ ...data, sessions: undefined }),
 		sessions: JSON.stringify({ sessions: data.sessions ?? [], importedAt: data.importedAt })

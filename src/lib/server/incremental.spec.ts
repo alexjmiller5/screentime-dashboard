@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import initSqlJs, { type Database, type SqlValue } from 'sql.js';
 import { beforeEach, afterEach, expect, it } from 'vitest';
 import { GET, POST } from '../../routes/api/imports/+server';
+import { POST as finishIngest } from '../../routes/api/ingest/+server';
 import { readImportedScan } from './incremental';
 import { readDerived } from './store';
 import { buildUsageCache } from '../data/cache';
@@ -10,11 +11,18 @@ import type { ImportResult } from '../import/importer';
 let sqlite: Database;
 let db: D1Database;
 let transferredRows = 0;
+let rankedResultLimit = Infinity;
 beforeEach(async () => {
+	rankedResultLimit = Infinity;
 	const SQL = await initSqlJs();
 	sqlite = new SQL.Database();
 	sqlite.run('PRAGMA foreign_keys = ON');
-	for (const name of ['0001_init.sql', '0002_incremental_imports.sql', '0005_derived.sql'])
+	for (const name of [
+		'0001_init.sql',
+		'0002_incremental_imports.sql',
+		'0005_derived.sql',
+		'0006_import_history_window.sql'
+	])
 		sqlite.run(readFileSync(`migrations/${name}`, 'utf8'));
 	const prepare = (sql: string, params: SqlValue[] = []): unknown => ({
 		bind: (...values: SqlValue[]) => prepare(sql, values),
@@ -31,7 +39,11 @@ beforeEach(async () => {
 		try {
 			stmt.bind(params);
 			const results = [];
-			while (stmt.step()) results.push(stmt.getAsObject());
+			while (stmt.step()) {
+				results.push(stmt.getAsObject());
+				if (sql.includes('ranked_events') && results.length > rankedResultLimit)
+					throw new Error('D1_ERROR: out of memory: SQLITE_NOMEM');
+			}
 			transferredRows += results.length;
 			return { results, success: true, meta: { changes: sqlite.getRowsModified() } };
 		} finally {
@@ -167,7 +179,7 @@ it('deduplicates in SQL while preserving file order and buildUsageCache results'
 	await upload('2026-01-01/device-activity.tar.gz', scan(60));
 	transferredRows = 0;
 	const merged = await readImportedScan(db);
-	expect(transferredRows).toBe(7);
+	expect(transferredRows).toBe(8);
 	expect(merged.focusEventsByDevice['device-1']).toHaveLength(2);
 	expect(merged.knowledgecSessionsByDevice['device-2']).toHaveLength(1);
 	expect(merged.snapshots).toEqual(['2026-01-01', '2026-01-02']);
@@ -181,6 +193,36 @@ it('deduplicates in SQL while preserving file order and buildUsageCache results'
 	expect(cache.rows.filter((r) => r.source === 'infocus').map((r) => r.seconds)).toEqual([60]);
 	expect(cache.rows.filter((r) => r.source === 'knowledgec').map((r) => r.seconds)).toEqual([60]);
 	expect((await ledger()).timeZone).toBe('UTC');
+});
+
+it('finalizes a refresh when historical ranking must fit in smaller D1 reads', async () => {
+	const older = scan();
+	const later = scan(120);
+	const days = 10 * 86_400;
+	for (const event of later.focusEventsByDevice['device-1']) event.tsMs += days * 1000;
+	const session = later.knowledgecSessionsByDevice['device-2'][0];
+	session.startMs += days * 1000;
+	session.endMs += days * 1000;
+	later.deviceActivityByDevice['device-1'][0].cocoaSeconds += days;
+	await upload('2026-01-01/device-activity.tar.gz', older);
+	await upload('2026-01-11/device-activity.tar.gz', later);
+	await upload('2026-01-12/device-activity.tar.gz', later);
+	rankedResultLimit = 5;
+	const response = await finishIngest({
+		platform: { env: { DB: db } },
+		request: new Request('https://example.com/api/ingest', {
+			method: 'POST',
+			body: JSON.stringify({ runId: 'diagnostic', final: true })
+		})
+	} as Parameters<typeof finishIngest>[0]);
+	expect(response.status).toBe(204);
+	const summary = JSON.parse((await readDerived(db, 'summary'))!);
+	expect(summary.rows.filter((row: { source: string }) => row.source === 'screentime')).toEqual([
+		expect.objectContaining({ seconds: 60 }),
+		expect.objectContaining({ seconds: 120 })
+	]);
+	const { sessions } = JSON.parse((await readDerived(db, 'sessions'))!);
+	expect(sessions).toHaveLength(2);
 });
 
 it('can commit a successfully parsed empty file without dropping another file', async () => {

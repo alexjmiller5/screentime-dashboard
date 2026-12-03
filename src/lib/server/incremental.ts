@@ -284,29 +284,26 @@ export async function importAction(
 	}
 }
 
-export async function readImportedScan(db: D1Database): Promise<ImportResult> {
-	const result: ImportResult = {
-		snapshots: [],
-		errors: [],
-		focusEventsByDevice: Object.create(null),
-		knowledgecSessionsByDevice: Object.create(null),
-		deviceActivityByDevice: Object.create(null)
-	};
+const HISTORY_WINDOW_SECONDS = 28 * 86_400;
+const COCOA_EPOCH_SECONDS = 978_307_200;
+
+async function readHistoryWindow(db: D1Database, start: number, end: number) {
 	// SQL returns only distinct events/sessions and winning segments. Window ranking
 	// preserves the first occurrence order for equal-time focus transitions.
-	const rows = await db
+	return db
 		.prepare(
 			`WITH ranked_events AS (
    SELECT f.path,r.*,ROW_NUMBER() OVER (
     PARTITION BY r.kind,r.device,r.timestamp,r.bundle_id,r.value
     ORDER BY f.path,r.chunk_index,r.ordinal) AS rank
    FROM import_files f JOIN import_records r ON r.upload_id = f.upload_id
-   WHERE r.kind IN ('focus','session')
+   WHERE r.kind IN ('focus','session') AND r.timestamp >= ? AND r.timestamp < ?
   ), ranked_segments AS (
    SELECT f.path,r.*,ROW_NUMBER() OVER (
     PARTITION BY r.device,r.timestamp,r.value
     ORDER BY f.path DESC,r.chunk_index DESC,r.ordinal DESC) AS rank
-   FROM import_files f JOIN import_records r ON r.upload_id = f.upload_id WHERE r.kind = 'segment'
+   FROM import_files f JOIN import_records r ON r.upload_id = f.upload_id
+   WHERE r.kind = 'segment' AND r.timestamp >= ? AND r.timestamp < ?
   ), selected AS (
    SELECT path,kind,device,timestamp,bundle_id,value,chunk_index,ordinal,segment_ordinal FROM ranked_events WHERE rank = 1
    UNION ALL
@@ -315,14 +312,13 @@ export async function readImportedScan(db: D1Database): Promise<ImportResult> {
    SELECT s.path,r.kind,r.device,r.timestamp,r.bundle_id,r.value,r.chunk_index,r.ordinal,r.segment_ordinal
    FROM ranked_segments s JOIN import_records r ON r.upload_id = s.upload_id AND r.chunk_index = s.chunk_index
     AND r.segment_ordinal = s.ordinal WHERE s.rank = 1
-   UNION ALL
-   SELECT path,NULL,NULL,NULL,NULL,NULL,-1,-1,NULL FROM import_files
   ) SELECT path,kind,device,timestamp,bundle_id,value,chunk_index,ordinal,segment_ordinal
    FROM selected ORDER BY path,chunk_index,ordinal`
 		)
+		.bind(start * 1000, end * 1000, start - COCOA_EPOCH_SECONDS, end - COCOA_EPOCH_SECONDS)
 		.all<{
 			path: string;
-			kind: string | null;
+			kind: string;
 			device: string;
 			timestamp: number;
 			bundle_id: string;
@@ -331,40 +327,87 @@ export async function readImportedScan(db: D1Database): Promise<ImportResult> {
 			ordinal: number;
 			segment_ordinal: number | null;
 		}>();
-	const snapshots = new Set<string>();
+}
+
+async function* readHistoryWindows(
+	db: D1Database,
+	start: number,
+	end: number
+): AsyncGenerator<Awaited<ReturnType<typeof readHistoryWindow>>> {
+	try {
+		yield await readHistoryWindow(db, start, end);
+	} catch (error) {
+		if (
+			!(error instanceof Error) ||
+			!error.message.includes('SQLITE_NOMEM') ||
+			end - start <= 86_400
+		)
+			throw error;
+		const middle = start + Math.floor((end - start) / 2);
+		yield* readHistoryWindows(db, start, middle);
+		yield* readHistoryWindows(db, middle, end);
+	}
+}
+
+export async function readImportedScan(db: D1Database): Promise<ImportResult> {
+	const paths = await db
+		.prepare('SELECT path FROM import_files ORDER BY path')
+		.all<{ path: string }>();
+	const result: ImportResult = {
+		snapshots: [...new Set(paths.results.map(({ path }) => path.split('/')[0]))],
+		errors: [],
+		focusEventsByDevice: Object.create(null),
+		knowledgecSessionsByDevice: Object.create(null),
+		deviceActivityByDevice: Object.create(null)
+	};
+	// Enumerate occupied windows so sparse history need not scan empty periods.
+	const windows = await db
+		.prepare(
+			`SELECT DISTINCT CASE WHEN r.kind = 'segment'
+   THEN (CAST(r.timestamp AS INTEGER) - (r.timestamp < CAST(r.timestamp AS INTEGER))
+        + CAST(? AS INTEGER)) / CAST(? AS INTEGER)
+   ELSE CAST(r.timestamp AS INTEGER) / CAST(? AS INTEGER) END AS bucket
+   FROM import_records r JOIN import_files f ON f.upload_id = r.upload_id
+   WHERE r.kind IN ('focus','session','segment') ORDER BY bucket`
+		)
+		.bind(COCOA_EPOCH_SECONDS, HISTORY_WINDOW_SECONDS, HISTORY_WINDOW_SECONDS * 1000)
+		.all<{ bucket: number }>();
 	const segments = new Map<string, DeviceSegment[]>();
-	const segmentHeaders = new Map<string, DeviceSegment>();
-	for (const row of rows.results) {
-		snapshots.add(row.path.split('/')[0]);
-		if (row.kind === 'focus') {
-			(result.focusEventsByDevice[row.device] ??= []).push({
-				tsMs: row.timestamp,
-				bundleId: row.bundle_id,
-				focus: !!row.value
-			});
-		} else if (row.kind === 'session') {
-			(result.knowledgecSessionsByDevice[row.device] ??= []).push({
-				startMs: row.timestamp,
-				endMs: row.value!,
-				bundleId: row.bundle_id
-			});
-		} else if (row.kind === 'segment') {
-			const segment: DeviceSegment = {
-				cocoaSeconds: row.timestamp,
-				...(row.value === 3600 ? { hourly: true } : {}),
-				entries: []
-			};
-			let deviceSegments = segments.get(row.device);
-			if (!deviceSegments) segments.set(row.device, (deviceSegments = []));
-			deviceSegments.push(segment);
-			segmentHeaders.set(`${row.path}|${row.chunk_index}|${row.ordinal}`, segment);
-		} else if (row.kind === 'activity') {
-			segmentHeaders
-				.get(`${row.path}|${row.chunk_index}|${row.segment_ordinal}`)!
-				.entries.push({ key: row.bundle_id, seconds: row.value! });
+	for (const { bucket } of windows.results) {
+		const start = bucket * HISTORY_WINDOW_SECONDS;
+		for await (const rows of readHistoryWindows(db, start, start + HISTORY_WINDOW_SECONDS)) {
+			const segmentHeaders = new Map<string, DeviceSegment>();
+			for (const row of rows.results) {
+				if (row.kind === 'focus') {
+					(result.focusEventsByDevice[row.device] ??= []).push({
+						tsMs: row.timestamp,
+						bundleId: row.bundle_id,
+						focus: !!row.value
+					});
+				} else if (row.kind === 'session') {
+					(result.knowledgecSessionsByDevice[row.device] ??= []).push({
+						startMs: row.timestamp,
+						endMs: row.value!,
+						bundleId: row.bundle_id
+					});
+				} else if (row.kind === 'segment') {
+					const segment: DeviceSegment = {
+						cocoaSeconds: row.timestamp,
+						...(row.value === 3600 ? { hourly: true } : {}),
+						entries: []
+					};
+					let deviceSegments = segments.get(row.device);
+					if (!deviceSegments) segments.set(row.device, (deviceSegments = []));
+					deviceSegments.push(segment);
+					segmentHeaders.set(`${row.path}|${row.chunk_index}|${row.ordinal}`, segment);
+				} else if (row.kind === 'activity') {
+					segmentHeaders
+						.get(`${row.path}|${row.chunk_index}|${row.segment_ordinal}`)!
+						.entries.push({ key: row.bundle_id, seconds: row.value! });
+				}
+			}
 		}
 	}
-	result.snapshots = [...snapshots];
 	for (const [device, values] of segments) result.deviceActivityByDevice[device] = values;
 	return result;
 }
