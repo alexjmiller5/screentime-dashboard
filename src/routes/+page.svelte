@@ -189,6 +189,19 @@
 		applySavedApps(savedAppsActive ? [] : savedApps, savedAppsActive ? [] : savedAppIds);
 	}
 
+	async function readSomaPreset(response: Response): Promise<SavedAppsPreset> {
+		const data = (await response.json()) as Partial<SavedAppsPreset> | null;
+		const bundleIds = parseBundleIds(data?.bundleIds);
+		const revision = data?.revision;
+		if (
+			!bundleIds ||
+			typeof revision?.updated_at !== 'string' ||
+			(revision.hub_at !== null && typeof revision.hub_at !== 'string')
+		)
+			throw new Error('Saved apps could not load from Soma.');
+		return { bundleIds, revision };
+	}
+
 	async function loadSavedApps() {
 		const response = await fetch('/api/saved-apps', { signal: AbortSignal.timeout(6000) });
 		if (response.status === 501) {
@@ -197,7 +210,7 @@
 		}
 		if (!response.ok || !response.headers.get('content-type')?.includes('application/json'))
 			throw new Error('Saved apps could not load from Soma.');
-		somaPreset = (await response.json()) as SavedAppsPreset;
+		somaPreset = await readSomaPreset(response);
 		cachedSavedIds = somaPreset.bundleIds;
 		if (cachedSavedIds.length) legacySavedApps = [];
 	}
@@ -244,7 +257,7 @@
 				throw new Error('Saved apps changed on another device. Try saving again.');
 			}
 			if (!response.ok) throw new Error('Saved apps could not be saved to Soma.');
-			somaPreset = (await response.json()) as SavedAppsPreset;
+			somaPreset = await readSomaPreset(response);
 			cachedSavedIds = somaPreset.bundleIds;
 			legacySavedApps = [];
 			if (activate()) applySavedApps(keys, somaPreset.bundleIds);

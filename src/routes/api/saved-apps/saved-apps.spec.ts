@@ -14,6 +14,7 @@ const platform = { env: { SOMA_HUB_URL: 'https://hub.example.test', SOMA_HUB_TOK
 const event = (body?: unknown) =>
 	({
 		platform,
+		fetch: (...args: Parameters<typeof fetch>) => fetch(...args),
 		request: new Request(
 			url,
 			body === undefined
@@ -86,4 +87,12 @@ it('rejects malformed input and distinguishes a missing row from an empty initia
 		Response.json({ rows: [{ id: 'saved-apps', deleted_at: null, bundle_ids: '[]', ...revision }] })
 	);
 	expect(await (await GET(event())).json()).toEqual({ bundleIds: [], revision });
+});
+
+it('leaves browser-local saves available for an archive-only enrollment', async () => {
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async () => Response.json({ error: 'insufficient scope' }, { status: 403 }))
+	);
+	expect((await GET(event())).status).toBe(501);
 });

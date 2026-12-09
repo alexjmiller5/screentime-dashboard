@@ -80,7 +80,7 @@ snapshots. Private site - Alex only, via Cloudflare Access.
   fail-closed guard, not JWT verification. Revoked hashes cannot be reapproved.
 - **Originals: Soma retained-file API.** The Worker uses its own credential,
   enrolled with the Soma profile `screentime-dashboard-archive-v1` (file
-  read/write on `SOMA_ARCHIVE_PREFIX` only), through `SOMA_HUB_URL`.
+  read/write limited to `SOMA_ARCHIVE_PREFIX`), through `SOMA_HUB_URL`.
   `SOMA_HUB_TOKEN` stays server-side; upload devices use their existing dashboard
   enrollment. Immutable source bytes and versioned manifests are verified by
   SHA-256. The project-owned D1 `meta.archive_head` holds the current manifest
@@ -257,10 +257,9 @@ adapter and compiler options live in `vite.config.ts` inside the
   after success. The dashboard retains a local copy for offline recall and uses
   browser-local presets on installations without the Soma table grant.
   Enroll the existing Worker credential with profile
-  `screentime-dashboard-archive-v1` at its current revision. It includes the
-  established file grants and projected table reads of `id`, `bundle_ids`,
-  `updated_at`, `hub_at`, and `deleted_at`, plus a conditional patch grant
-  for `bundle_ids`.
+  `screentime-dashboard-archive-v1`. Soma-backed recall requires the established
+  file grants, projected table reads of `id`, `bundle_ids`, `updated_at`,
+  `hub_at`, and `deleted_at`, and a conditional patch grant for `bundle_ids`.
 
 - **Components: shadcn-svelte** in `src/lib/components/ui/` - that code is
   OURS: edit freely. Add more with `bunx shadcn-svelte@latest add <component>`.

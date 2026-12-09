@@ -75,6 +75,7 @@ try {
 			const path = new URL(typeof input === 'string' ? input : input.url, location.href).pathname;
 			if (!path.startsWith('/api/')) return originalFetch(input, options);
 			if (options?.method && options.method !== 'GET') throw new Error('Synthetic test forbids writes');
+			if (path === '/api/saved-apps') return Response.json({}, {status: 501});
 			return Response.json(path === '/api/usage' ? ${JSON.stringify(fixture)} : path === '/api/markers' ? {markers: []} : {phase: 'idle', pending: false});
 		};
 	`
