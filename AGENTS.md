@@ -247,7 +247,20 @@ adapter and compiler options live in `vite.config.ts` inside the
   stays visible. Ranked tooltips show 10 app rows on short charts and 15 on
   taller charts, with the remainder count and full total preserved.
 
-- **Saved apps** is a browser-local preset: selected app/site display keys, all devices, daily buckets; date range stays unchanged. Save from the app picker. Existing picked apps initialize the preset; `?saveApps=<JSON string array>` installs a preset and removes itself from the URL. Personal selections belong in preferences, never source code.
+- **Saved apps** persists the `saved-apps` row in Soma's `screentime_saved_apps`
+  table. The dashboard resolves display groups against full usage history and
+  saves every observed raw bundle or web ID in each selected group. Soma checks
+  the row revision on edits. An existing browser preset can initialize an empty
+  row; missing groups leave the original selection available. Save from the app
+  picker. Recall applies all devices and daily buckets and preserves the date
+  range. `?saveApps=<JSON string array>` installs a preset and removes itself
+  after success. The dashboard retains a local copy for offline recall and uses
+  browser-local presets on installations without the Soma table grant.
+  Enroll the existing Worker credential with profile
+  `screentime-dashboard-archive-v1` at its current revision. It includes the
+  established file grants and projected table reads of `id`, `bundle_ids`,
+  `updated_at`, `hub_at`, and `deleted_at`, plus a conditional patch grant
+  for `bundle_ids`.
 
 - **Components: shadcn-svelte** in `src/lib/components/ui/` - that code is
   OURS: edit freely. Add more with `bunx shadcn-svelte@latest add <component>`.

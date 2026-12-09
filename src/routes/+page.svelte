@@ -30,7 +30,14 @@
 		IconDeviceLaptop,
 		IconDeviceMobile
 	} from '@tabler/icons-svelte';
-	import { readSavedApps, isSavedAppsActive } from '$lib/viz/saved-apps';
+	import {
+		readSavedApps,
+		isSavedAppsActive,
+		parseBundleIds,
+		resolveSavedApps,
+		selectedAppName,
+		type SavedAppsPreset
+	} from '$lib/viz/saved-apps';
 	import { iconUrl } from '$lib/viz/icons.svelte';
 	import RangeSlider from '$lib/components/RangeSlider.svelte';
 	import { readDateSelection } from '$lib/viz/date-selection';
@@ -151,12 +158,105 @@
 	const viewLabels = { totals: 'Totals', timeline: 'Timeline', hourly: 'By hour' };
 	// Explicitly picked chart series (empty = every app).
 	let picked = $state<string[]>([]);
-	let savedApps = $state<string[]>([]);
-	const savedAppsActive = $derived(isSavedAppsActive(picked, savedApps, excludedDevices, bucket));
-	function toggleSavedApps() {
-		picked = savedAppsActive ? [] : [...savedApps];
+	let legacySavedApps = $state<string[]>([]);
+	let cachedSavedIds = $state<string[]>([]);
+	let pickedSavedIds = $state<string[]>([]);
+	let somaPreset = $state<SavedAppsPreset | null>(null);
+	let localPresetOnly = $state(false);
+	let savingPreset = $state(false);
+	let savedAppsError = $state('');
+	const savedAppIds = $derived(somaPreset?.bundleIds ?? cachedSavedIds);
+	const savedApps = $derived(
+		savedAppIds.length ? [...new Set(savedAppIds.map(appName))] : legacySavedApps
+	);
+	const savedAppsActive = $derived(
+		isSavedAppsActive(picked, savedApps, excludedDevices, bucket) &&
+			(!savedAppIds.length ||
+				(pickedSavedIds.length === savedAppIds.length &&
+					savedAppIds.every((id) => pickedIdSet?.has(id))))
+	);
+	const pickedIdSet = $derived(pickedSavedIds.length ? new Set(pickedSavedIds) : null);
+	const pickedAppName = (id: string) => selectedAppName(id, pickedIdSet);
+
+	function applySavedApps(keys: string[], ids: string[]) {
+		picked = [...keys];
+		pickedSavedIds = [...ids];
 		excludedDevices = [];
 		bucket = 'day';
+	}
+
+	function toggleSavedApps() {
+		applySavedApps(savedAppsActive ? [] : savedApps, savedAppsActive ? [] : savedAppIds);
+	}
+
+	async function loadSavedApps() {
+		const response = await fetch('/api/saved-apps', { signal: AbortSignal.timeout(6000) });
+		if (response.status === 501) {
+			localPresetOnly = true;
+			return;
+		}
+		if (!response.ok || !response.headers.get('content-type')?.includes('application/json'))
+			throw new Error('Saved apps could not load from Soma.');
+		somaPreset = (await response.json()) as SavedAppsPreset;
+		cachedSavedIds = somaPreset.bundleIds;
+		if (cachedSavedIds.length) legacySavedApps = [];
+	}
+
+	async function saveAppPreset(
+		keys: string[],
+		source: 'selection' | 'setup' | 'migration'
+	): Promise<boolean> {
+		const startingSelection = picked;
+		const selectedIds = source === 'selection' ? $state.snapshot(pickedSavedIds) : [];
+		const activate = () =>
+			source === 'setup' || (source === 'selection' && picked === startingSelection);
+		savingPreset = true;
+		savedAppsError = '';
+		try {
+			if (!somaPreset && !localPresetOnly) await loadSavedApps();
+			if (localPresetOnly) {
+				legacySavedApps = [...keys];
+				cachedSavedIds = [];
+				if (activate()) applySavedApps(keys, []);
+				return true;
+			}
+			if (!somaPreset) throw new Error('Saved apps could not load from Soma.');
+			// Two browsers can both see an empty row. Only the first revision-checked migration commits.
+			if (source === 'migration' && somaPreset.bundleIds.length) return true;
+			const ids = [
+				...(cache?.rows ?? []),
+				...(cache?.hourly ?? []),
+				...(cache?.websiteHours ?? [])
+			].map((row) => row.bundleId);
+			const { bundleIds, unmatched } = selectedIds.length
+				? { bundleIds: selectedIds, unmatched: [] }
+				: resolveSavedApps(keys, ids);
+			if (unmatched.length) throw new Error(`Saved apps could not match: ${unmatched.join(', ')}.`);
+			const response = await fetch('/api/saved-apps', {
+				method: 'PUT',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ bundleIds, revision: somaPreset.revision }),
+				signal: AbortSignal.timeout(6500)
+			});
+			if (response.status === 409) {
+				await loadSavedApps();
+				if (source === 'migration' && somaPreset.bundleIds.length) return true;
+				throw new Error('Saved apps changed on another device. Try saving again.');
+			}
+			if (!response.ok) throw new Error('Saved apps could not be saved to Soma.');
+			somaPreset = (await response.json()) as SavedAppsPreset;
+			cachedSavedIds = somaPreset.bundleIds;
+			legacySavedApps = [];
+			if (activate()) applySavedApps(keys, somaPreset.bundleIds);
+			return true;
+		} catch (error) {
+			// A response can be lost after commit, so the next save reads a fresh revision.
+			somaPreset = null;
+			savedAppsError = error instanceof Error ? error.message : String(error);
+			return false;
+		} finally {
+			savingPreset = false;
+		}
 	}
 	let showTable = $state(false);
 	let sessionData = $state<{ key: string; sessions: FocusSession[] } | null>(null);
@@ -203,12 +303,17 @@
 				excludedDevices?: string[];
 				picked?: string[];
 				savedApps?: string[];
+				savedAppIds?: string[];
+				pickedSavedIds?: string[];
 				view?: string;
 				showTable?: boolean;
 				measuredBy?: string;
 			};
 			picked = readSavedApps(p.picked, []);
-			savedApps = readSavedApps(p.savedApps, picked);
+			legacySavedApps = readSavedApps(p.savedApps, picked);
+			cachedSavedIds = parseBundleIds(p.savedAppIds) ?? [];
+			pickedSavedIds = parseBundleIds(p.pickedSavedIds) ?? [];
+			if (pickedSavedIds.length) picked = [...new Set(pickedSavedIds.map(appName))];
 			bucket = p.bucket === 'week' || p.bucket === 'month' ? p.bucket : 'day';
 			view = p.view === 'timeline' || p.view === 'hourly' ? p.view : 'totals';
 			showTable = p.showTable === true;
@@ -223,27 +328,33 @@
 			/* first run */
 		}
 		const setup = new URL(location.href);
-		if (setup.searchParams.has('saveApps')) {
+		const setupValue = setup.searchParams.get('saveApps');
+		let setupApps: string[] = [];
+		if (setupValue !== null) {
 			try {
-				const apps = readSavedApps(JSON.parse(setup.searchParams.get('saveApps')!), []);
-				if (apps.length) {
-					savedApps = apps;
-					picked = [...apps];
-					excludedDevices = [];
-					bucket = 'day';
-				}
+				setupApps = readSavedApps(JSON.parse(setupValue), []);
 			} catch {
 				/* malformed setup link leaves preferences intact */
 			}
 			setup.searchParams.delete('saveApps');
 		}
-		try {
-			await loadUsage();
-		} catch (error) {
-			refreshError = String(error);
+		await Promise.all([
+			loadUsage().catch((error) => {
+				refreshError = String(error);
+			}),
+			loadSavedApps().catch((error) => {
+				if (navigator.onLine)
+					savedAppsError = error instanceof Error ? error.message : String(error);
+			})
+		]);
+		if (setupApps.length) {
+			if (await saveAppPreset(setupApps, 'setup')) replaceState(setup, {});
+		} else {
+			if (setupValue !== null) replaceState(setup, {});
+			if (somaPreset && !somaPreset.bundleIds.length && legacySavedApps.length && cache)
+				await saveAppPreset(legacySavedApps, 'migration');
 		}
 		loading = false;
-		if (location.search.includes('saveApps=')) replaceState(setup, {});
 		try {
 			await loadMarkers();
 		} catch (error) {
@@ -418,7 +529,9 @@
 				bucket,
 				excludedDevices,
 				picked,
-				savedApps,
+				savedApps: legacySavedApps,
+				savedAppIds: cachedSavedIds,
+				pickedSavedIds,
 				view,
 				showTable,
 				measuredBy
@@ -559,7 +672,7 @@
 					dateStart,
 					dateEnd,
 					bucket,
-					appName,
+					pickedAppName,
 					picked
 				)
 			: timeline
@@ -570,24 +683,24 @@
 	});
 
 	// Every app is its own series (picks act as a filter).
-	const stacked = $derived(dailyByApp(rows, appName, picked));
+	const stacked = $derived(dailyByApp(rows, pickedAppName, picked));
 	const bucketed = $derived(
 		view === 'hourly'
-			? hourlyByApp(hourRows, appName, picked)
+			? hourlyByApp(hourRows, pickedAppName, picked)
 			: view === 'timeline'
 				? { dates: timeline?.dates ?? [], series: [] }
 				: bucketize(stacked, bucket)
 	);
 	const rollingAverage = $derived(
 		view === 'totals'
-			? rollingUsageAverage(sourceRows, bucketed.dates, bucket, dateEnd, appName, picked)
+			? rollingUsageAverage(sourceRows, bucketed.dates, bucket, dateEnd, pickedAppName, picked)
 			: []
 	);
 	// Overall daily average across EVERYTHING currently filtered (apps picked,
 	// devices, date range), over the days the range spans.
 	const totalSeconds = $derived(
 		rows
-			.filter((r) => !picked.length || picked.includes(appName(r.bundleId)))
+			.filter((r) => !picked.length || picked.includes(pickedAppName(r.bundleId)))
 			.reduce((sum, r) => sum + r.seconds, 0)
 	);
 	const avgPerDay = $derived(totalSeconds / Math.max(1, dateRange(dateStart, dateEnd).length));
@@ -615,9 +728,11 @@
 		)
 	);
 	function togglePick(key: string): void {
+		pickedSavedIds = [];
 		picked = picked.includes(key) ? picked.filter((k) => k !== key) : [...picked, key];
 	}
 	function toggleLegend(key: string): void {
+		pickedSavedIds = [];
 		picked = (picked.length ? picked : ranked.map((r) => r.bundleId)).filter((k) => k !== key);
 	}
 </script>
@@ -851,13 +966,16 @@
 			<Button
 				variant={savedAppsActive ? 'default' : 'outline'}
 				size="sm"
-				disabled={savedApps.length === 0}
+				disabled={loading || savingPreset || savedApps.length === 0}
 				aria-pressed={savedAppsActive}
 				title="Saved apps and websites, all devices, daily. Click again to show all apps."
 				onclick={toggleSavedApps}
 			>
 				<IconBookmark size={16} /> Saved apps
 			</Button>
+			{#if savedAppsError}
+				<span role="status" class="text-xs text-muted-foreground">{savedAppsError}</span>
+			{/if}
 			<DropdownMenu.Root>
 				<DropdownMenu.Trigger>
 					{#snippet child({ props })}
@@ -898,15 +1016,17 @@
 						<DropdownMenu.Separator />
 					{/if}
 					<DropdownMenu.Item
-						disabled={picked.length === 0}
-						onclick={() => {
-							savedApps = [...picked];
-							excludedDevices = [];
-							bucket = 'day';
-						}}>Save selection as preset</DropdownMenu.Item
+						disabled={loading || savingPreset || picked.length === 0}
+						onclick={() => void saveAppPreset([...picked], 'selection')}
+						>Save selection as preset</DropdownMenu.Item
 					>
 					{#if picked.length > 0}
-						<DropdownMenu.Item onclick={() => (picked = [])}>Clear selection</DropdownMenu.Item>
+						<DropdownMenu.Item
+							onclick={() => {
+								picked = [];
+								pickedSavedIds = [];
+							}}>Clear selection</DropdownMenu.Item
+						>
 						<DropdownMenu.Separator />
 					{/if}
 					{#each pickCandidates as t (t.bundleId)}
@@ -1017,7 +1137,7 @@
 					omitted; capped or inferred app sessions are marked estimated.
 				</p>
 			{/if}
-			{#if view === 'hourly' && hourRows.some((r) => r.overlapUnknown && (!picked.length || picked.includes(appName(r.bundleId))))}
+			{#if view === 'hourly' && hourRows.some((r) => r.overlapUnknown && (!picked.length || picked.includes(pickedAppName(r.bundleId))))}
 				<p class="mb-3 text-xs text-muted-foreground">
 					Some retained browser totals lack session detail. Their website overlap is unknown, so the
 					combined total can count that time twice.
