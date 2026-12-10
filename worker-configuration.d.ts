@@ -4,7 +4,7 @@
 interface __BaseEnv_Env {
 	DB: D1Database;
 	ASSETS: Fetcher;
-	SOMA_MARKER_CUTOVER: "enabled";
+	SOMA_MARKER_BACKEND: "soma";
 }
 declare namespace Cloudflare {
 	interface Env extends __BaseEnv_Env {}
