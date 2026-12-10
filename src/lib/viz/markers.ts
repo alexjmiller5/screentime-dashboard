@@ -3,6 +3,7 @@ import { addDays } from './presets';
 
 export interface Marker {
 	id: string;
+	revision?: string;
 	date: string;
 	title: string;
 }

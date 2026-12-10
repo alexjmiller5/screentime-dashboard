@@ -10,12 +10,13 @@
 		open: boolean;
 		markers: Marker[];
 		/** Persist one marker and update the parent's list before resolving. */
-		onSave: (marker: MarkerInput, id?: string) => Promise<void>;
-		onDelete: (id: string) => Promise<void>;
+		onSave: (marker: MarkerInput, current?: Marker, draftId?: string) => Promise<void>;
+		onDelete: (marker: Marker) => Promise<void>;
 		onClose: () => void;
 	}
 	const { open, markers, onSave, onDelete, onClose }: Props = $props();
-	let editing = $state<string | undefined>();
+	let editing = $state<Marker | undefined>();
+	let draftId = $state<string | undefined>();
 	let date = $state('');
 	let title = $state('');
 	let saving = $state(false);
@@ -25,6 +26,7 @@
 
 	function reset() {
 		editing = undefined;
+		draftId = undefined;
 		date = '';
 		title = '';
 		error = '';
@@ -41,7 +43,8 @@
 		error = '';
 		saving = true;
 		try {
-			await onSave(parseMarker({ date, title }), editing);
+			if (!editing) draftId ??= crypto.randomUUID();
+			await onSave(parseMarker({ date, title }), editing, draftId);
 			status = editing ? 'Marker updated.' : 'Marker added.';
 			reset();
 		} catch (e) {
@@ -50,12 +53,12 @@
 			saving = false;
 		}
 	}
-	async function remove(id: string) {
+	async function remove(marker: Marker) {
 		error = '';
 		saving = true;
 		try {
-			await onDelete(id);
-			if (editing === id) reset();
+			await onDelete(marker);
+			if (editing?.id === marker.id) reset();
 			status = 'Marker deleted.';
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
@@ -64,7 +67,7 @@
 		}
 	}
 	function edit(marker: Marker) {
-		editing = marker.id;
+		editing = marker;
 		date = marker.date;
 		title = marker.title;
 		error = '';
@@ -137,7 +140,7 @@
 						size="icon-sm"
 						variant="ghost"
 						disabled={saving}
-						onclick={() => remove(marker.id)}
+						onclick={() => remove(marker)}
 						aria-label={`Delete ${marker.title}`}><IconTrash class="size-4" /></Button
 					>
 				</li>

@@ -109,6 +109,11 @@ snapshots. Private site - Alex only, via Cloudflare Access.
   `just migrate-local`, then `SCREENTIME_DASHBOARD_URL=http://localhost:5173
 SCREENTIME_DASHBOARD_CLIENT_ID=x SCREENTIME_DASHBOARD_CLIENT_SECRET=y just
 ingest` fills miniflare's D1 from this Mac's backups folder.
+- Chart markers default to D1. `SOMA_MARKER_BACKEND=soma` uses the
+  Screentime marker editor's own `SOMA_MARKER_HUB_TOKEN` with dated marker
+  rows, stable draft IDs, checked revisions and Soma soft-deletion history.
+  Switch the writer only after the fenced D1 export matches Soma. The
+  archive token continues to serve the separate retained-file path.
 - **Auth: Cloudflare Access at the edge** (Alex only), provisioned by
   `scripts/cf-access.py --domain '<worker>.<account>.workers.dev'
 --domain '*-<worker>.<account>.workers.dev' --pwa --public-path /api/refresh/pending

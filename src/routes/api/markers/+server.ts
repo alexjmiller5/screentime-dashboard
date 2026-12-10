@@ -1,20 +1,97 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { parseMarker, type Marker, type MarkerInput } from '$lib/viz/markers';
+import { somaMarkerIdentity, somaMarkers } from '$lib/server/soma-markers';
 
 const headers = { 'cache-control': 'no-store' };
-const badRequest = (message: string) => json({ error: message }, { status: 400, headers });
+const failure = (status: number, error: string) => json({ error }, { status, headers });
+const badRequest = (error: string) => failure(400, error);
+const unavailable = () => failure(503, 'Markers are unavailable. Try again later.');
+const conflict = () => failure(409, 'Reload markers and verify this change before retrying.');
 const validId = (id: unknown): id is string =>
 	typeof id === 'string' &&
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 
-export const GET: RequestHandler = async ({ platform }) => {
-	const { results } = await platform!.env.DB.prepare(
-		'SELECT id, date, title FROM markers ORDER BY date, title, id'
-	).all<Marker>();
-	return json({ markers: results }, { headers });
+export const GET: RequestHandler = async ({ platform, url }) => {
+	const env = platform?.env;
+	try {
+		if (env?.SOMA_MARKER_BACKEND === 'soma' && url.searchParams.get('migration') !== 'source') {
+			const markers = await somaMarkers(env.SOMA_HUB_URL, env.SOMA_MARKER_HUB_TOKEN).list();
+			return json({ markers, storage: 'soma' }, { headers });
+		}
+		if (!env?.DB || (env.SOMA_MARKER_BACKEND && !['d1', 'soma'].includes(env.SOMA_MARKER_BACKEND)))
+			return unavailable();
+		const { results } = await env.DB.prepare(
+			'SELECT id, date, title FROM markers ORDER BY date, title, id'
+		).all<Marker>();
+		return json({ markers: results }, { headers });
+	} catch {
+		return unavailable();
+	}
 };
 
-export const POST: RequestHandler = async ({ platform, request }) => {
+const mutateSoma: RequestHandler = async ({ request, url, platform }) => {
+	if (request.headers.get('origin') !== url.origin)
+		return failure(403, 'This request must come from the dashboard.');
+	if (request.headers.get('content-type')?.split(';')[0] !== 'application/json')
+		return failure(415, 'Use JSON.');
+	const text = await request.text();
+	if (new TextEncoder().encode(text).length > 8192)
+		return failure(413, 'Marker request is too large.');
+	let draftId: string | undefined;
+	let identity: ReturnType<typeof somaMarkerIdentity> | undefined;
+	let marker: MarkerInput | undefined;
+	try {
+		const body = JSON.parse(text);
+		if (!body || typeof body !== 'object' || Array.isArray(body))
+			return badRequest('Invalid marker request.');
+		const { id, revision, ...fields } = body;
+		if (request.method === 'POST') {
+			if (id === undefined) return conflict();
+			if (!validId(id) || revision !== undefined) return badRequest('Invalid marker draft.');
+			draftId = id;
+		} else {
+			if (revision === undefined) return conflict();
+			identity = somaMarkerIdentity({ id, revision });
+		}
+		if (request.method !== 'DELETE') {
+			if (Object.keys(fields).some((key) => key !== 'date' && key !== 'title'))
+				return badRequest('Unexpected marker field.');
+			marker = parseMarker(fields);
+		} else if (Object.keys(fields).length) return badRequest('Unexpected marker field.');
+	} catch (e) {
+		return badRequest(e instanceof SyntaxError ? 'Invalid JSON.' : (e as Error).message);
+	}
+	try {
+		const { SOMA_HUB_URL, SOMA_MARKER_HUB_TOKEN } = platform!.env;
+		const store = somaMarkers(SOMA_HUB_URL, SOMA_MARKER_HUB_TOKEN);
+		if (request.method === 'POST') {
+			const result = await store.create(draftId!, marker!);
+			return result
+				? json(result.marker, { status: result.created ? 201 : 200, headers })
+				: conflict();
+		}
+		if (request.method === 'PUT') {
+			const row = await store.update(identity!.id, identity!.revision, marker!);
+			return row ? json(row, { headers }) : conflict();
+		}
+		return (await store.remove(identity!.id, identity!.revision))
+			? new Response(null, { status: 204, headers })
+			: conflict();
+	} catch {
+		return unavailable();
+	}
+};
+
+function withSoma(d1: RequestHandler): RequestHandler {
+	return async (event) => {
+		const mode = event.platform?.env.SOMA_MARKER_BACKEND;
+		if (mode === 'soma') return mutateSoma(event);
+		if (mode && mode !== 'd1') return unavailable();
+		return d1(event);
+	};
+}
+
+const d1POST: RequestHandler = async ({ platform, request }) => {
 	let input: MarkerInput;
 	try {
 		input = parseMarker(await request.json());
@@ -28,7 +105,7 @@ export const POST: RequestHandler = async ({ platform, request }) => {
 	return json(marker, { status: 201, headers });
 };
 
-export const PUT: RequestHandler = async ({ platform, request }) => {
+const d1PUT: RequestHandler = async ({ platform, request }) => {
 	let input: MarkerInput;
 	let id: unknown;
 	try {
@@ -49,7 +126,7 @@ export const PUT: RequestHandler = async ({ platform, request }) => {
 		: json({ error: 'Marker not found.' }, { status: 404, headers });
 };
 
-export const DELETE: RequestHandler = async ({ platform, url }) => {
+const d1DELETE: RequestHandler = async ({ platform, url }) => {
 	const id = url.searchParams.get('id');
 	if (!validId(id)) return badRequest('Provide a valid marker id.');
 	const { meta } = await platform!.env.DB.prepare('DELETE FROM markers WHERE id = ?')
@@ -59,3 +136,7 @@ export const DELETE: RequestHandler = async ({ platform, url }) => {
 		? new Response(null, { status: 204, headers })
 		: json({ error: 'Marker not found.' }, { status: 404, headers });
 };
+
+export const POST = withSoma(d1POST);
+export const PUT = withSoma(d1PUT);
+export const DELETE = withSoma(d1DELETE);

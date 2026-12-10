@@ -86,23 +86,48 @@
 	let markersOpen = $state(false);
 	let markers = $state<Marker[]>([]);
 	let markersError = $state('');
+	let somaMarkerStorage = $state(false);
 	async function loadMarkers(refresh = false): Promise<void> {
-		const result = await readDashboard<{ markers: Marker[] }>('/api/markers', fetch, { refresh });
+		const result = await readDashboard<{ markers: Marker[]; storage?: 'soma' }>(
+			'/api/markers',
+			fetch,
+			{ refresh }
+		);
 		markers = result.data.markers;
+		somaMarkerStorage = result.data.storage === 'soma';
 	}
-	async function saveMarker(marker: MarkerInput, id?: string): Promise<void> {
+	async function finishMarkerChange(response: Response, failure: string): Promise<void> {
+		if (response.status === 409) {
+			await loadMarkers(true);
+			throw new Error('Markers were reloaded. Verify the change before retrying.');
+		}
+		if (!response.ok) throw new Error(failure);
+		await loadMarkers(true);
+	}
+	async function saveMarker(
+		marker: MarkerInput,
+		current?: Marker,
+		draftId?: string
+	): Promise<void> {
+		const body = somaMarkerStorage
+			? { ...marker, id: current?.id ?? draftId, revision: current?.revision }
+			: { ...marker, id: current?.id };
 		const response = await fetch('/api/markers', {
-			method: id ? 'PUT' : 'POST',
+			method: current ? 'PUT' : 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ ...marker, id })
+			body: JSON.stringify(body)
 		});
-		if (!response.ok) throw new Error('Could not save marker');
-		await loadMarkers(true);
+		await finishMarkerChange(response, 'Could not save marker');
 	}
-	async function deleteMarker(id: string): Promise<void> {
-		const response = await fetch('/api/markers?id=' + encodeURIComponent(id), { method: 'DELETE' });
-		if (!response.ok) throw new Error('Could not delete marker');
-		await loadMarkers(true);
+	async function deleteMarker(marker: Marker): Promise<void> {
+		const response = somaMarkerStorage
+			? await fetch('/api/markers', {
+					method: 'DELETE',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ id: marker.id, revision: marker.revision })
+				})
+			: await fetch('/api/markers?id=' + encodeURIComponent(marker.id), { method: 'DELETE' });
+		await finishMarkerChange(response, 'Could not delete marker');
 	}
 	let folderInput: HTMLInputElement;
 	let localBusy = $state(false);
