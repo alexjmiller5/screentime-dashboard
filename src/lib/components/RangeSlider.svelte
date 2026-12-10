@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Dual-handle date range slider, ported from notion-task-burndown-chart:
+	// Dual-handle date range slider:
 	// drag either handle, drag the filled range to slide the whole window, or
 	// click the track to jump the nearest handle. Touch gets bigger targets.
 	// Restyled from that app's palette to this one's theme tokens.

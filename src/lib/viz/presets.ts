@@ -1,4 +1,4 @@
-// Date-range presets, mirroring notion-task-burndown-chart's preset rules.
+// Date-range presets.
 // Relative presets anchor to the DATA's last day (not "today" - snapshots lag),
 // and every start is clamped to the data's first day.
 

@@ -38,10 +38,16 @@ describe('app identity visuals', () => {
 	});
 
 	it('never returns pure black (invisible on the dark surface)', () => {
-		for (const key of ['Notion', 'X', 'TikTok']) {
+		for (const key of ['X', 'TikTok']) {
 			expect(appColor(key)).not.toBeNull();
 			expect(appColor(key)).not.toBe('#000000');
 		}
+	});
+
+	it('uses generic presentation for historic Notion bundle IDs', () => {
+		expect(appName('notion.id')).toBe('Id');
+		expect(appColor('Notion')).toBeNull();
+		expect(appIcon('Notion')).toBeNull();
 	});
 
 	it('returns an icon URL for known apps and a favicon for unknown domains', () => {

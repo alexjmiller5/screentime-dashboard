@@ -41,7 +41,7 @@ export interface StackedSeries {
 
 export type Bucket = 'day' | 'week' | 'month';
 
-/** Bucket label, mirroring notion-task-burndown-chart: weeks anchor on their
+/** Bucket label: weeks anchor on their
  * Monday (a real date), months on 'YYYY-MM'. */
 export function bucketLabel(date: string, bucket: Bucket): string {
 	if (bucket === 'day') return date;

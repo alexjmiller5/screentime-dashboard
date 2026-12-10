@@ -170,7 +170,7 @@
 	}
 
 	// Date range: a preset RULE ('90D'...) or '' = Custom, set by touching the
-	// slider directly - same interplay as notion-task-burndown-chart.
+	// slider directly.
 	let activePreset = $state<string>('90D');
 	let dateStart = $state('');
 	let dateEnd = $state('');
