@@ -97,7 +97,7 @@ const mutateFence: RequestHandler = async ({ platform, request, url }) => {
 	if (
 		request.method !== 'POST' ||
 		env?.SOMA_MARKER_CUTOVER !== 'enabled' ||
-		(env.SOMA_MARKER_BACKEND && env.SOMA_MARKER_BACKEND !== 'd1')
+		!['d1'].includes(env.SOMA_MARKER_BACKEND ?? 'd1')
 	)
 		return failure(404, 'Not found.');
 	if (request.headers.get('origin') !== url.origin)
