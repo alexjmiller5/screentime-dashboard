@@ -8,6 +8,7 @@
 		"binding": "ASSETS",
 		"directory": ".svelte-kit/cloudflare"
 	},
+	"vars": { "SOMA_MARKER_CUTOVER": "enabled" },
 	"workers_dev": true,
 	"preview_urls": true,
 	// The derived Screen Time series (see migrations/). scripts/cf-d1.py creates

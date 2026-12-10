@@ -1,6 +1,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { parseMarker, type Marker, type MarkerInput } from '$lib/viz/markers';
 import { somaMarkerIdentity, somaMarkers } from '$lib/server/soma-markers';
+import { changeMarkerFence, markerFence, requireSealedMarkerFence } from '$lib/server/marker-fence';
 
 const headers = { 'cache-control': 'no-store' };
 const failure = (status: number, error: string) => json({ error }, { status, headers });
@@ -14,7 +15,15 @@ const validId = (id: unknown): id is string =>
 export const GET: RequestHandler = async ({ platform, url }) => {
 	const env = platform?.env;
 	try {
+		if (url.searchParams.get('migration') === 'fence') {
+			if (env?.SOMA_MARKER_CUTOVER !== 'enabled' || !env.DB) return failure(404, 'Not found.');
+			return json(
+				{ fence: await markerFence(env.DB), backend: env.SOMA_MARKER_BACKEND ?? 'd1' },
+				{ headers }
+			);
+		}
 		if (env?.SOMA_MARKER_BACKEND === 'soma' && url.searchParams.get('migration') !== 'source') {
+			await requireSealedMarkerFence(env.DB);
 			const markers = await somaMarkers(env.SOMA_HUB_URL, env.SOMA_MARKER_HUB_TOKEN).list();
 			return json({ markers, storage: 'soma' }, { headers });
 		}
@@ -63,6 +72,7 @@ const mutateSoma: RequestHandler = async ({ request, url, platform }) => {
 	}
 	try {
 		const { SOMA_HUB_URL, SOMA_MARKER_HUB_TOKEN } = platform!.env;
+		await requireSealedMarkerFence(platform?.env.DB);
 		const store = somaMarkers(SOMA_HUB_URL, SOMA_MARKER_HUB_TOKEN);
 		if (request.method === 'POST') {
 			const result = await store.create(draftId!, marker!);
@@ -82,8 +92,41 @@ const mutateSoma: RequestHandler = async ({ request, url, platform }) => {
 	}
 };
 
+const mutateFence: RequestHandler = async ({ platform, request, url }) => {
+	const env = platform?.env;
+	if (
+		request.method !== 'POST' ||
+		env?.SOMA_MARKER_CUTOVER !== 'enabled' ||
+		(env.SOMA_MARKER_BACKEND && env.SOMA_MARKER_BACKEND !== 'd1')
+	)
+		return failure(404, 'Not found.');
+	if (request.headers.get('origin') !== url.origin)
+		return failure(403, 'This request must come from the dashboard.');
+	if (request.headers.get('content-type')?.split(';')[0] !== 'application/json')
+		return failure(415, 'Use JSON.');
+	const text = await request.text();
+	if (new TextEncoder().encode(text).length > 8192)
+		return failure(413, 'Marker request is too large.');
+	try {
+		const body = JSON.parse(text);
+		const { action, id } = body ?? {};
+		if (
+			(action !== 'acquire' && action !== 'seal' && action !== 'release') ||
+			!validId(id) ||
+			Object.keys(body).length !== 2
+		)
+			return badRequest('Invalid marker fence request.');
+		if (!env.DB) return unavailable();
+		const fence = await changeMarkerFence(env.DB, action, id);
+		return fence ? json({ fence }, { headers }) : failure(409, 'Marker fence changed.');
+	} catch (error) {
+		return error instanceof SyntaxError ? badRequest('Invalid JSON.') : unavailable();
+	}
+};
+
 function withSoma(d1: RequestHandler): RequestHandler {
 	return async (event) => {
+		if (event.url.searchParams.get('migration') === 'fence') return mutateFence(event);
 		const mode = event.platform?.env.SOMA_MARKER_BACKEND;
 		if (mode === 'soma') return mutateSoma(event);
 		if (mode && mode !== 'd1') return unavailable();

@@ -5,6 +5,7 @@ declare global {
 		interface Platform {
 			env: Env & {
 				SOMA_MARKER_BACKEND?: string;
+				SOMA_MARKER_CUTOVER?: string;
 				SOMA_HUB_URL?: string;
 				SOMA_MARKER_HUB_TOKEN?: string;
 			};

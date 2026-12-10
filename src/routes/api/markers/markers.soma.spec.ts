@@ -17,7 +17,8 @@ const event = (method: string, body?: unknown) =>
 				SOMA_HUB_URL: 'https://soma.example',
 				SOMA_MARKER_HUB_TOKEN: 'fixture-marker-token',
 				SOMA_HUB_TOKEN: 'fixture-read-token',
-				SOMA_MARKER_BACKEND: 'soma'
+				SOMA_MARKER_BACKEND: 'soma',
+				DB: { prepare: () => ({ first: async () => ({ id: original.id, expiresAt: null }) }) }
 			}
 		},
 		url: new URL('https://dashboard.example/api/markers'),
@@ -31,6 +32,7 @@ const event = (method: string, body?: unknown) =>
 const fakeHub = (reply: (route: string, body: Record<string, unknown>) => Response) => {
 	const fetch = vi.fn(async (input: URL, init: RequestInit) => {
 		expect(input.origin).toBe('https://soma.example');
+		expect(init.redirect).toBe('manual');
 		expect(new Headers(init.headers).get('authorization')).toBe('Bearer fixture-marker-token');
 		return reply(input.pathname, init.body ? JSON.parse(String(init.body)) : {});
 	});
@@ -136,5 +138,17 @@ it('rejects a stale pre-cutover create before reaching Soma', async () => {
 	expect((await POST(event('POST', { date: original.date, title: original.title }))).status).toBe(
 		409
 	);
+	expect(fetch).not.toHaveBeenCalled();
+});
+
+it('holds the Soma writer until the D1 fence is sealed', async () => {
+	const fetch = fakeHub(() => {
+		throw new Error('Soma must remain unavailable');
+	});
+	const mutation = event('POST', original);
+	mutation.platform!.env.DB = {
+		prepare: () => ({ first: async () => ({ id: original.id, expiresAt: 3000000000 }) })
+	} as unknown as D1Database;
+	expect((await POST(mutation)).status).toBe(503);
 	expect(fetch).not.toHaveBeenCalled();
 });
