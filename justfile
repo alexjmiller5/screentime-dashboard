@@ -8,6 +8,7 @@ dev:
     op run --env-file=.env.tpl -- bun run dev
 
 test:
+    uv run --with httpx python -m unittest discover -s scripts
     bun run test
 
 # All static analysis: wrangler types + svelte-check + prettier (read-only)

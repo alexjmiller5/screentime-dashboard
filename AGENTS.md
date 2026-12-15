@@ -115,9 +115,12 @@ ingest` fills miniflare's D1 from this Mac's backups folder.
   Switch the writer only after the fenced D1 export matches Soma. The
   archive token continues to serve the separate retained-file path.
 - **Auth: Cloudflare Access at the edge** (Alex only), provisioned by
-  `scripts/cf-access.py --domain '<worker>.<account>.workers.dev'
+  `scripts/cf-access.py --name screentime-dashboard --email '<allowed-email>'
+--domain '<worker>.<account>.workers.dev'
 --domain '*-<worker>.<account>.workers.dev' --pwa --public-path /api/refresh/pending
---public-path '/api/device/*'`. Deploy the authenticated device API and its
+--public-path '/api/device/*'`. Browser sign-in offers the Cloudflare account and email one-time PIN
+  with a 730h session and no automatic redirect. Use `--dry-run` to check both
+  apps before applying changes. Deploy the authenticated device API and its
   migration before enabling that public path. Protect all production and
   preview hostnames, including `/connect`; only the narrow device API bypasses
   browser login. Runtime archive secrets are resolved from this project's ENV item

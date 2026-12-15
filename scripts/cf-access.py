@@ -28,9 +28,9 @@ Common extras:
                                                 app as a non_identity policy
   --dry-run                                     print the plan, change nothing
 
-Login is the Cloudflare identity provider (sign in with the Cloudflare account);
-with a single allowed IdP the login-method chooser is skipped, so an already
-signed-in browser lands on the site directly. Sessions last a month by default.
+Browser login offers a Cloudflare account or an email one-time PIN and lasts
+one month by default. An explicit --idp selects a single login method and
+skips the chooser.
 
 Auth: CLOUDFLARE_API_TOKEN env var if set (needs Account > Access: Apps and
 Policies > Edit), else the AI Agent Cloudflare API key from 1Password (by ID).
@@ -75,16 +75,15 @@ def unwrap(r: httpx.Response) -> dict | list:
     return body["result"]
 
 
-def desired_app(name: str, uris: list[str], session: str, idp: str, *policies: dict) -> dict:
+def desired_app(name: str, uris: list[str], session: str, provider_ids: list[str], *policies: dict) -> dict:
     """The full app body we want Cloudflare to hold. Pure - safe to diff/print."""
     return {
         "name": name,
         "type": "self_hosted",
         "destinations": [{"type": "public", "uri": u} for u in uris],
         "session_duration": session,
-        "allowed_idps": [idp],
-        # One allowed IdP means there is nothing to choose - skip the chooser.
-        "auto_redirect_to_identity": True,
+        "allowed_idps": provider_ids,
+        "auto_redirect_to_identity": len(provider_ids) == 1,
         "app_launcher_visible": True,
         "policies": list(policies),
     }
@@ -92,7 +91,9 @@ def desired_app(name: str, uris: list[str], session: str, idp: str, *policies: d
 
 def drifted(want: dict, have: dict) -> bool:
     """True if Cloudflare's copy differs from what we want, on the fields we own."""
-    for k in ("name", "session_duration", "allowed_idps", "auto_redirect_to_identity"):
+    if set(want["allowed_idps"]) != set(have.get("allowed_idps") or []):
+        return True
+    for k in ("name", "session_duration", "auto_redirect_to_identity"):
         if want[k] != have.get(k):
             return True
     if [d["uri"] for d in want["destinations"]] != [
@@ -161,7 +162,11 @@ def main() -> None:
     ap.add_argument("--pwa", action="store_true", help="also bypass the cookie-less PWA assets")
     ap.add_argument("--public-path", action="append", default=[], dest="public_paths")
     ap.add_argument("--service-token", help="name of an Access service token to admit")
-    ap.add_argument("--idp", default="cloudflare", help="IdP type: cloudflare or onetimepin")
+    ap.add_argument(
+        "--idp",
+        choices=("cloudflare", "onetimepin"),
+        help="restrict to one sign-in method (default: offer both)",
+    )
     ap.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     args = ap.parse_args()
 
@@ -176,9 +181,12 @@ def main() -> None:
 
     # IdP ids are per-account, so look ours up by type rather than hardcoding it.
     idps = unwrap(c.get(f"{API}/accounts/{account}/access/identity_providers"))
-    idp = next((i["id"] for i in idps if i["type"] == args.idp), None)
-    if idp is None:
-        sys.exit(f"No '{args.idp}' identity provider on this account: {[i['type'] for i in idps]}")
+    provider_ids = []
+    for provider_type in (args.idp,) if args.idp else ("cloudflare", "onetimepin"):
+        matches = [item["id"] for item in idps if item["type"] == provider_type]
+        if len(matches) != 1:
+            sys.exit(f"Expected one {provider_type!r} identity provider; found {len(matches)}")
+        provider_ids.append(matches[0])
 
     apps = unwrap(c.get(f"{API}/accounts/{account}/access/apps", params={"per_page": 100}))
 
@@ -196,7 +204,7 @@ def main() -> None:
         c,
         account,
         apps,
-        desired_app(args.name, args.domains, args.session, idp, *policies),
+        desired_app(args.name, args.domains, args.session, provider_ids, *policies),
         args.dry_run,
     )
 
@@ -210,7 +218,8 @@ def main() -> None:
                 f"{args.name} - public assets",
                 [d + p for d in args.domains for p in public_paths],
                 args.session,
-                idp,
+                # Bypass apps have no login chooser. Keep their existing single provider.
+                provider_ids[:1],
                 {
                     "name": f"{args.name} - public assets bypass",
                     "decision": "bypass",

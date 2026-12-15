@@ -163,10 +163,12 @@ Marker content lives in D1, never in source control.
   dashboard keeps its own D1 derived data and manifest reference. Archive
   failures stop imports instead of silently losing originals. Before removing
   old backups, verify every original and a complete archive-backed rebuild.
-- Provisioning is scripted: `scripts/cf-d1.py` (database), `scripts/cf-access.py
+- Provisioning is scripted: `scripts/cf-d1.py` (database), `scripts/cf-access.py --name screentime-dashboard --email '<allowed-email>'
 --domain '<worker>.<account>.workers.dev' --domain '*-<worker>.<account>.workers.dev'
 --pwa --public-path /api/refresh/pending --public-path '/api/device/*'` (Access),
-  `scripts/generate-icons.sh` (homescreen icons). Deploy the authenticated device
+  `scripts/generate-icons.sh` (homescreen icons). Browser sign-in offers the Cloudflare account and email one-time PIN
+  with a 730h session and no automatic redirect. Use `--dry-run` to check both
+  apps before applying changes. Deploy the authenticated device
   API and migration before adding the device path bypass. `/connect` and all
   other dashboard routes must remain Access-protected, including preview hosts.
 
