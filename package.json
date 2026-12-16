@@ -43,7 +43,7 @@
 		"typescript": "^6.0.3",
 		"vite": "^8.0.16",
 		"vitest": "^4.1.8",
-		"wrangler": "^4.97.0"
+		"wrangler": "^4.173.1"
 	},
 	"dependencies": {
 		"chart.js": "^4.5.1",
