@@ -357,3 +357,7 @@ unit-tested; parser correctness is anchored by the ccl-segb fixture.
   (SvelteKit only registers the service worker in production).
 - Session reads include the summary data version in their cache key and carry
   the view effect’s abort signal; never label older sessions as a newer summary.
+
+## Cloudflare provisioning
+
+`scripts/provision.py` mints the `screentime-dashboard-deploy` account token with Individual Workers Editor on `screentime-dashboard`. D1 Write is account-wide.
