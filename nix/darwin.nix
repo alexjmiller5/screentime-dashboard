@@ -38,6 +38,7 @@ let
   '';
 in
 {
+  imports = [ ./manual-steps.nix ];
   options.services.screentime-ingest = {
     enable = lib.mkEnableOption "feeding a Screentime Dashboard from this Mac's screentime-backup snapshots";
 
